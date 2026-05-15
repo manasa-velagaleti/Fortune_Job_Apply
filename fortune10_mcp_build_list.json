@@ -1,0 +1,127 @@
+{
+  "version": "1.0",
+  "description": "Top 10 Fortune companies - career portal MCP build list",
+  "total": 10,
+  "companies": [
+    {
+      "rank": 1,
+      "company": "Walmart",
+      "industry": "General Merchandisers",
+      "city": "Bentonville",
+      "state": "AR",
+      "revenue_m": 681000,
+      "employees": 2100000,
+      "careers_url": "https://careers.walmart.com",
+      "mcp_name": "walmart",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 2,
+      "company": "Amazon",
+      "industry": "Internet Services & Retailing",
+      "city": "Seattle",
+      "state": "WA",
+      "revenue_m": 638000,
+      "employees": 1556000,
+      "careers_url": "https://www.amazon.jobs",
+      "mcp_name": "amazon",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 3,
+      "company": "UnitedHealth Group",
+      "industry": "Health Care: Insurance & Managed Care",
+      "city": "Minnetonka",
+      "state": "MN",
+      "revenue_m": 400300,
+      "employees": 400000,
+      "careers_url": "https://careers.unitedhealthgroup.com",
+      "mcp_name": "unitedhealth_group",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 4,
+      "company": "Apple",
+      "industry": "Computers, Office Equipment",
+      "city": "Cupertino",
+      "state": "CA",
+      "revenue_m": 391000,
+      "employees": 164000,
+      "careers_url": "https://jobs.apple.com",
+      "mcp_name": "apple",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 5,
+      "company": "CVS Health",
+      "industry": "Health Care: Pharmacy & Other Services",
+      "city": "Woonsocket",
+      "state": "RI",
+      "revenue_m": 372800,
+      "employees": 259500,
+      "careers_url": "https://jobs.cvshealth.com",
+      "mcp_name": "cvs_health",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 6,
+      "company": "Berkshire Hathaway",
+      "industry": "Insurance: Property & Casualty (Stock)",
+      "city": "Omaha",
+      "state": "NE",
+      "revenue_m": 371400,
+      "employees": 392400,
+      "careers_url": "https://www.berkshirehathaway.com/subs/sublinks.html",
+      "mcp_name": "berkshire_hathaway",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 7,
+      "company": "Alphabet",
+      "industry": "Internet Services & Retailing",
+      "city": "Mountain View",
+      "state": "CA",
+      "revenue_m": 350000,
+      "employees": 183300,
+      "careers_url": "https://careers.google.com",
+      "mcp_name": "alphabet",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 8,
+      "company": "Exxon Mobil",
+      "industry": "Petroleum Refining",
+      "city": "Spring",
+      "state": "TX",
+      "revenue_m": 349600,
+      "employees": 60900,
+      "careers_url": "https://jobs.exxonmobil.com",
+      "mcp_name": "exxon_mobil",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 9,
+      "company": "McKesson",
+      "industry": "Wholesalers: Health Care",
+      "city": "Irving",
+      "state": "TX",
+      "revenue_m": 309000,
+      "employees": 48000,
+      "careers_url": "https://www.mckesson.com/careers",
+      "mcp_name": "mckesson",
+      "mcp_status": "pending"
+    },
+    {
+      "rank": 10,
+      "company": "Cencora",
+      "industry": "Wholesalers: Health Care",
+      "city": "Conshohocken",
+      "state": "PA",
+      "revenue_m": 294000,
+      "employees": 44000,
+      "careers_url": "https://www.cencora.com/careers",
+      "mcp_name": "cencora",
+      "mcp_status": "pending"
+    }
+  ]
+}

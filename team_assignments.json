@@ -1,0 +1,29 @@
+{
+  "team_members": [
+    {
+      "name": "Alice",
+      "email": "alice@team.com",
+      "companies": ["walmart", "amazon", "unitedhealth_group", "apple", "cvs_health", "berkshire_hathaway", "alphabet", "exxon_mobil", "mckesson", "cencora", "jpmorgan_chase", "cigna", "microsoft", "cardinal_health", "chevron", "bank_of_america", "general_motors", "ford_motor", "centene", "costco_wholesale"]
+    },
+    {
+      "name": "Bob",
+      "email": "bob@team.com",
+      "companies": ["comcast", "meta_platforms", "fannie_mae", "kroger", "walgreens_boots_alliance", "marathon_petroleum", "phillips_66", "elevance_health", "valero_energy", "wells_fargo", "atandt", "goldman_sachs", "home_depot", "morgan_stanley", "citigroup", "johnson_and_johnson", "amazon_web_services", "target", "humana", "lockheed_martin"]
+    },
+    {
+      "name": "Carol",
+      "email": "carol@team.com",
+      "companies": ["fedex", "boeing", "verizon_communications", "ups", "pfizer", "archer_daniels_midland", "caterpillar", "disney", "abbvie", "northrop_grumman", "state_farm_insurance", "lowes", "rtx", "dell_technologies", "nike", "merck", "deere", "progressive", "best_buy", "sysco"]
+    },
+    {
+      "name": "David",
+      "email": "david@team.com",
+      "companies": ["allstate", "american_express", "penske_automotive_group", "tjx", "freddie_mac", "albertsons", "general_dynamics", "hca_healthcare", "goldman_sachs_group", "publix_super_markets", "energy_transfer", "netflix", "intel", "enterprise_products_partners", "lennar", "hp", "raytheon_technologies", "american_airlines_group", "delta_air_lines", "united_airlines_holdings"]
+    },
+    {
+      "name": "Eve",
+      "email": "eve@team.com",
+      "companies": ["us_foods_holding", "capital_one_financial", "cisco_systems", "carmax", "global_partners", "bristol-myers_squibb", "usaa", "wm", "eli_lilly", "world_fuel_services", "chs", "american_international_group", "anthem", "tyson_foods", "conocophillips", "hilton_worldwide_holdings", "borgwarner", "tiaa", "tesla", "metlife"]
+    }
+  ]
+}

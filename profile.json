@@ -1,0 +1,60 @@
+{
+  "target_titles": [
+    "Software Engineer",
+    "Data Engineer",
+    "ML Engineer",
+    "Machine Learning Engineer",
+    "Backend Engineer",
+    "Platform Engineer",
+    "Site Reliability Engineer",
+    "Data Scientist",
+    "Software Developer"
+  ],
+  "target_departments": [
+    "Engineering",
+    "Technology",
+    "Data",
+    "Software",
+    "Infrastructure",
+    "Platform",
+    "AI",
+    "Machine Learning"
+  ],
+  "target_locations": [
+    "New York",
+    "Remote",
+    "San Francisco",
+    "Seattle",
+    "Austin",
+    "Hybrid"
+  ],
+  "keywords": [
+    "Python",
+    "machine learning",
+    "data pipeline",
+    "SQL",
+    "Spark",
+    "Kafka",
+    "AWS",
+    "cloud",
+    "distributed systems",
+    "API",
+    "microservices",
+    "Kubernetes",
+    "Docker",
+    "data engineering",
+    "ETL",
+    "deep learning",
+    "TensorFlow",
+    "PyTorch"
+  ],
+  "exclude_keywords": [
+    "intern",
+    "internship",
+    "junior",
+    "contractor",
+    "entry level",
+    "co-op",
+    "coop"
+  ]
+}
