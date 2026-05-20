@@ -28,6 +28,7 @@ from role_filter import (
     is_software_computing_informatics_job,
     looks_like_exact_job_url,
 )
+from scraper_engine import is_us_location
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TRACKER_DIR = os.path.join(BASE_DIR, "tracker")
@@ -53,7 +54,7 @@ COLUMNS = [
     "Date Found", "Company", "Rank", "Industry", "Job Title",
     "Location", "Department", "Date Posted", "Job Status",
     "Relevance", "Applied?", "Applied Date", "Application Status",
-    "Notes", "Apply URL", "Job ID",
+    "Notes", "Posted Today", "Apply URL", "Job ID",
 ]
 
 
@@ -152,6 +153,7 @@ def ingest_filtered(db: dict, profile: dict, date_str: str | None = None) -> int
                 db[jid]["location"] = j.get("location", db[jid].get("location", ""))
                 db[jid]["department"] = j.get("department", db[jid].get("department", ""))
                 db[jid]["date_posted"] = j.get("date_posted", db[jid].get("date_posted", ""))
+                db[jid]["posted_today"] = _is_posted_today(db[jid].get("date_posted", ""), date_str)
                 db[jid]["description_snippet"] = j.get("description_snippet", db[jid].get("description_snippet", ""))
                 db[jid]["apply_url"] = j.get("apply_url", db[jid].get("apply_url", ""))
             continue
@@ -167,6 +169,7 @@ def ingest_filtered(db: dict, profile: dict, date_str: str | None = None) -> int
             "location": j.get("location", ""),
             "department": j.get("department", ""),
             "date_posted": j.get("date_posted", ""),
+            "posted_today": _is_posted_today(j.get("date_posted", ""), date_str),
             "description_snippet": j.get("description_snippet", ""),
             "job_status": "Open",
             "relevance": relevance,
@@ -239,6 +242,7 @@ def _row_to_list(r: dict) -> list:
         r.get("applied_date", ""),
         r.get("application_status", "Not Applied"),
         r.get("notes", ""),
+        "Yes" if r.get("posted_today") else "No",
         r.get("apply_url", ""),
         r.get("job_id", ""),
     ]
@@ -285,7 +289,7 @@ def _write_all_jobs_sheet(ws, rows: list[dict]):
         # Apply URL as hyperlink
         apply_url = r.get("apply_url", "")
         if apply_url:
-            cell = row_ref[14]
+            cell = row_ref[15]
             cell.hyperlink = apply_url
             cell.value = "Apply"
             cell.font = Font(color="0563C1", underline="single")
@@ -318,7 +322,7 @@ def _write_all_jobs_sheet(ws, rows: list[dict]):
                 cell.fill = FILL_RED
 
     # Column widths
-    widths = [12, 22, 6, 28, 35, 20, 20, 12, 10, 14, 9, 12, 18, 25, 8, 30]
+    widths = [12, 22, 6, 28, 35, 20, 20, 12, 10, 14, 9, 12, 18, 25, 12, 8, 30]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
@@ -439,6 +443,30 @@ def _truthy_query(value: str, default: bool) -> bool:
     return value.lower() in ("1", "true", "yes", "on")
 
 
+def _parse_job_date(value: object) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) >= 10 and text[:10].count("-") == 2:
+        return text[:10]
+    for fmt in ("%B %d, %Y", "%b %d, %Y", "%B %d, %y", "%b %d, %y"):
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
+def _is_posted_today(date_posted: object, date_str: str | None = None) -> bool:
+    text = str(date_posted or "").strip().lower()
+    if "today" in text:
+        return True
+    if "yesterday" in text:
+        return False
+    target = date_str or today_str()
+    return _parse_job_date(date_posted) == target
+
+
 def _looks_like_exact_job_url(url: str) -> bool:
     return looks_like_exact_job_url(url)
 
@@ -464,6 +492,10 @@ def _job_matches_query(job: dict, query: dict) -> bool:
         if str(job.get("last_seen") or job.get("date_found", "")) != target_date:
             return False
     if _truthy_query(query.get("exact_only", ""), True) and not _looks_like_exact_job_url(job.get("apply_url", "")):
+        return False
+    if _truthy_query(query.get("us_only", ""), True) and not is_us_location(job.get("location", "")):
+        return False
+    if _truthy_query(query.get("posted_today_only", ""), False) and not _is_posted_today(job.get("date_posted", ""), query.get("date", "").strip() or today_str()):
         return False
     if _truthy_query(query.get("target_only", ""), True) and not _matches_target_role(job):
         return False
@@ -506,7 +538,13 @@ def _job_matches_query(job: dict, query: dict) -> bool:
 def _filter_jobs(db: dict, query: dict) -> list[dict]:
     if "job_status" not in query:
         query = {**query, "job_status": "Open"}
-    filtered = [job for job in db.values() if _job_matches_query(job, query)]
+    filtered = []
+    for job in db.values():
+        if not _job_matches_query(job, query):
+            continue
+        row = dict(job)
+        row["posted_today"] = bool(row.get("posted_today")) or _is_posted_today(row.get("date_posted", ""), query.get("date", "").strip() or today_str())
+        filtered.append(row)
     rel_order = {RELEVANCE_STRONG: 0, RELEVANCE_PARTIAL: 1, RELEVANCE_LOW: 2, RELEVANCE_SKIP: 3}
     filtered.sort(key=lambda j: (
         rel_order.get(j.get("relevance", ""), 9),
@@ -727,23 +765,29 @@ loadJobs();
     --gold: #c5911f;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; color: var(--text); background: var(--bg); font-family: Arial, sans-serif; }
-  .topbar { background: var(--navy); color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
-  .topbar h1 { margin: 0; font-size: 20px; line-height: 1.2; }
-  .stat { min-width: 78px; }
+  body { margin: 0; color: var(--text); background: linear-gradient(180deg, #eef3f7 0, #f7f8fa 260px); font-family: Arial, sans-serif; }
+  .app-shell { position: sticky; top: 0; z-index: 20; box-shadow: 0 10px 24px rgba(25,50,74,.12); }
+  .topbar { background: var(--navy); color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; border-bottom: 1px solid rgba(255,255,255,.12); }
+  .topbar h1 { margin: 0; font-size: 20px; line-height: 1.2; margin-right: auto; }
+  .stat { min-width: 86px; padding: 8px 10px; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.14); border-radius: 8px; }
   .stat .num { font-size: 24px; font-weight: 700; }
   .stat .lbl { font-size: 12px; color: #d8e4ef; }
-  .filters { display: grid; grid-template-columns: minmax(260px, 2fr) repeat(4, minmax(140px, 1fr)) auto; gap: 10px; padding: 14px 24px; background: #fff; border-bottom: 1px solid var(--line); }
+  .filters { display: grid; grid-template-columns: minmax(260px, 2fr) repeat(4, minmax(132px, 1fr)) auto; gap: 10px; padding: 14px 24px; background: rgba(255,255,255,.97); border-bottom: 1px solid var(--line); backdrop-filter: blur(10px); }
   input, select, button { min-height: 36px; border: 1px solid #b9c3cf; border-radius: 6px; background: #fff; color: var(--text); font-size: 14px; padding: 7px 10px; }
   button { cursor: pointer; font-weight: 600; }
   button.primary { background: var(--green); border-color: var(--green); color: #fff; }
   button.ghost { background: #eef2f6; }
   button:disabled { cursor: default; opacity: .55; }
-  .meta { padding: 10px 24px; color: var(--muted); font-size: 13px; }
+  .meta-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 24px 10px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .pager { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+  .pager button { min-height: 32px; padding: 5px 10px; }
+  .pager select { min-height: 32px; padding: 5px 8px; }
   .container { overflow-x: auto; padding: 0 24px 24px; }
-  table { width: 100%; min-width: 1120px; border-collapse: collapse; background: #fff; font-size: 13px; border: 1px solid var(--line); }
-  th { position: sticky; top: 0; z-index: 1; background: var(--navy); color: #fff; padding: 9px 10px; text-align: left; white-space: nowrap; }
+  table { width: 100%; min-width: 1240px; border-collapse: separate; border-spacing: 0; background: #fff; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; box-shadow: 0 8px 22px rgba(25,50,74,.07); }
+  th { position: sticky; top: 0; z-index: 1; background: #243f59; color: #fff; padding: 10px; text-align: left; white-space: nowrap; }
   td { padding: 8px 10px; border-bottom: 1px solid #edf0f4; vertical-align: middle; }
+  tbody tr:hover { background: #f8fbfd; }
   tr.applied { background: #e5f4ec; }
   tr.interview { background: #e4f0fb; }
   tr.rejected { background: #fbe6e6; }
@@ -755,21 +799,25 @@ loadJobs();
   .apply-link:hover { text-decoration: underline; }
   .row-actions { display: flex; gap: 8px; align-items: center; }
   .small-select { min-height: 30px; padding: 4px 6px; font-size: 12px; }
+  .chip { display: inline-flex; align-items: center; min-height: 24px; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 700; }
+  .chip.today { color: #0f5c38; background: #def3e8; }
+  .chip.no { color: #6b7280; background: #eef1f4; }
   .empty { background: #fff; border: 1px solid var(--line); padding: 34px; text-align: center; color: var(--muted); }
   @media (max-width: 1100px) {
     .filters { grid-template-columns: 1fr 1fr; }
   }
   @media (max-width: 720px) {
-    .topbar, .filters, .meta, .container { padding-left: 14px; padding-right: 14px; }
+    .topbar, .filters, .meta-row, .container { padding-left: 14px; padding-right: 14px; }
     .filters { grid-template-columns: 1fr; }
+    .meta-row { align-items: flex-start; flex-direction: column; }
   }
 </style>
 </head>
 <body>
+<div class="app-shell">
 <div class="topbar">
   <h1>Today's IT Job Openings</h1>
   <div class="stat"><div class="num" id="s-total">0</div><div class="lbl">Showing</div></div>
-  <div class="stat"><div class="num" id="s-open">0</div><div class="lbl">Open</div></div>
   <div class="stat"><div class="num" id="s-strong">0</div><div class="lbl">Strong</div></div>
   <div class="stat"><div class="num" id="s-applied">0</div><div class="lbl">Applied</div></div>
   <div class="stat"><div class="num" id="s-interview">0</div><div class="lbl">Interview</div></div>
@@ -779,13 +827,6 @@ loadJobs();
   <input id="f-keyword" placeholder="Search software, cloud, data, security...">
   <select id="f-company"><option value="">All companies</option></select>
   <input id="f-location" placeholder="Location">
-  <select id="f-job-status">
-    <option>Open</option>
-    <option value="all">All job statuses</option>
-    <option>Closed</option>
-    <option>Expired</option>
-    <option>Unknown</option>
-  </select>
   <select id="f-app-status">
     <option value="">All app statuses</option>
     <option>Not Applied</option>
@@ -797,20 +838,40 @@ loadJobs();
     <option>Rejected</option>
     <option>Withdrawn</option>
   </select>
+  <select id="f-posted-date">
+    <option value="">Any posted date</option>
+    <option value="today">Posted today</option>
+    <option value="week">Posted past week</option>
+  </select>
   <button class="ghost" id="reset-btn" type="button">Reset</button>
 </div>
+</div>
 
-<div class="meta" id="result-meta">Loading jobs...</div>
+<div class="meta-row">
+  <div class="meta" id="result-meta">Loading jobs...</div>
+  <div class="pager">
+    <button class="ghost" id="prev-page" type="button">Previous</button>
+    <span id="page-meta">Page 1</span>
+    <button class="ghost" id="next-page" type="button">Next</button>
+    <select id="page-size">
+      <option value="25">25 / page</option>
+      <option value="50">50 / page</option>
+      <option value="100">100 / page</option>
+    </select>
+  </div>
+</div>
 <div class="container">
   <table>
     <thead>
       <tr>
         <th>Company</th>
+        <th>Job ID</th>
         <th>Job Title</th>
         <th>Location</th>
         <th>Relevance</th>
-        <th>Job Status</th>
         <th>Application</th>
+        <th>Date Posted</th>
+        <th>Posted Today</th>
         <th>Date Found</th>
         <th>Apply</th>
         <th>Actions</th>
@@ -825,6 +886,9 @@ loadJobs();
 const appStatuses = ['Not Applied','Applied','Phone Screen','Interview','Final Round','Offer','Rejected','Withdrawn'];
 const relOptions = ['*** Strong','** Partial','* Low','- Skip'];
 let currentJobs = [];
+let filteredJobs = [];
+let currentPage = 1;
+let pageSize = 25;
 let searchTimer = null;
 
 function el(tag, className) {
@@ -837,6 +901,81 @@ function textCell(value, className) {
   const td = el('td', className);
   td.textContent = value || '';
   return td;
+}
+
+function normalizeText(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const previous = Array.from({length: b.length + 1}, (_, index) => index);
+  const current = new Array(b.length + 1);
+  for (let i = 1; i <= a.length; i += 1) {
+    current[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j += 1) previous[j] = current[j];
+  }
+  return previous[b.length];
+}
+
+function fuzzyMatches(job, query) {
+  const normalizedQuery = normalizeText(query);
+  if (!normalizedQuery) return true;
+  const haystack = normalizeText([
+    job.company,
+    job.job_id,
+    job.title,
+    job.location,
+    job.department,
+    job.description_snippet,
+  ].join(' '));
+  if (haystack.includes(normalizedQuery)) return true;
+  const hayWords = haystack.split(' ').filter(Boolean);
+  return normalizedQuery.split(' ').filter(Boolean).every(token => {
+    if (token.length < 3) return haystack.includes(token);
+    return hayWords.some(word => {
+      if (word.includes(token) || token.includes(word)) return true;
+      const limit = Math.max(1, Math.floor(token.length * 0.28));
+      return Math.abs(word.length - token.length) <= limit && levenshtein(word, token) <= limit;
+    });
+  });
+}
+
+function parseJobDate(value) {
+  const text = String(value || '').trim();
+  if (!text || text === 'Not listed') return null;
+  const lower = text.toLowerCase();
+  const today = new Date();
+  if (lower.includes('today')) return new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (lower.includes('yesterday')) return new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const iso = text.match(/\\d{4}-\\d{2}-\\d{2}/);
+  const parsed = new Date(iso ? iso[0] : text);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function isPostedWithin(job, days) {
+  const parsed = parseJobDate(job.date_posted);
+  if (!parsed) return false;
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1));
+  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  return parsed >= start && parsed < end;
+}
+
+function statsFor(jobs) {
+  return {
+    total: jobs.length,
+    open: jobs.filter(job => (job.job_status || 'Unknown') === 'Open').length,
+    applied: jobs.filter(job => job.applied || job.application_status === 'Applied').length,
+    interviews: jobs.filter(job => job.application_status === 'Interview').length,
+    strong: jobs.filter(job => job.relevance === '*** Strong').length,
+  };
 }
 
 function populateSelect(id, values) {
@@ -860,20 +999,20 @@ async function loadOptions() {
 function buildQuery() {
   const params = new URLSearchParams();
   const mapping = {
-    keyword: 'f-keyword',
     company: 'f-company',
     location: 'f-location',
-    job_status: 'f-job-status',
     app_status: 'f-app-status',
   };
   Object.entries(mapping).forEach(([param, id]) => {
     const value = document.getElementById(id).value.trim();
     if (value) params.set(param, value);
   });
-  params.set('target_only', 'true');
+  params.set('target_only', 'false');
   params.set('exact_only', 'true');
+  params.set('us_only', 'true');
   params.set('today_only', 'true');
   params.set('registry_only', 'true');
+  params.set('job_status', 'Open');
   return params.toString();
 }
 
@@ -882,15 +1021,12 @@ async function loadJobs() {
   const response = await fetch('/api/jobs' + (query ? '?' + query : ''));
   const payload = await response.json();
   currentJobs = payload.jobs || [];
-  updateStats(payload.stats || {});
-  renderTable(currentJobs);
-  document.getElementById('result-meta').textContent =
-    `${currentJobs.length} result${currentJobs.length === 1 ? '' : 's'} shown`;
+  currentPage = 1;
+  applyClientFilters();
 }
 
 function updateStats(stats) {
   document.getElementById('s-total').textContent = stats.total || 0;
-  document.getElementById('s-open').textContent = stats.open || 0;
   document.getElementById('s-applied').textContent = stats.applied || 0;
   document.getElementById('s-interview').textContent = stats.interviews || 0;
   document.getElementById('s-strong').textContent = stats.strong || 0;
@@ -909,23 +1045,52 @@ function makeSelect(options, selected, onChange) {
   return select;
 }
 
+function applyClientFilters() {
+  const keyword = document.getElementById('f-keyword').value;
+  const postedDate = document.getElementById('f-posted-date').value;
+  filteredJobs = currentJobs.filter(job => {
+    if (!fuzzyMatches(job, keyword)) return false;
+    if (postedDate === 'today') return !!job.posted_today || isPostedWithin(job, 1);
+    if (postedDate === 'week') return isPostedWithin(job, 7);
+    return true;
+  });
+  const totalPages = Math.max(1, Math.ceil(filteredJobs.length / pageSize));
+  if (currentPage > totalPages) currentPage = totalPages;
+  updateStats(statsFor(filteredJobs));
+  renderTable(filteredJobs);
+  renderPagination();
+}
+
+function renderPagination() {
+  const totalPages = Math.max(1, Math.ceil(filteredJobs.length / pageSize));
+  if (currentPage > totalPages) currentPage = totalPages;
+  const start = filteredJobs.length ? ((currentPage - 1) * pageSize) + 1 : 0;
+  const end = Math.min(currentPage * pageSize, filteredJobs.length);
+  document.getElementById('result-meta').textContent =
+    `${filteredJobs.length} result${filteredJobs.length === 1 ? '' : 's'} matched, showing ${start}-${end}`;
+  document.getElementById('page-meta').textContent = `Page ${currentPage} of ${totalPages}`;
+  document.getElementById('prev-page').disabled = currentPage <= 1;
+  document.getElementById('next-page').disabled = currentPage >= totalPages;
+}
+
 function renderTable(jobs) {
   const tbody = document.getElementById('table-body');
   const empty = document.getElementById('empty-state');
   tbody.replaceChildren();
   empty.hidden = jobs.length > 0;
 
-  jobs.forEach(job => {
+  const pageJobs = jobs.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  pageJobs.forEach(job => {
     const tr = document.createElement('tr');
     const classes = [];
     if (job.applied) classes.push('applied');
     if (job.application_status === 'Interview') classes.push('interview');
     if (job.application_status === 'Rejected') classes.push('rejected');
-    if (job.job_status === 'Closed') classes.push('closed');
     if (job.relevance === '*** Strong') classes.push('strong');
     tr.className = classes.join(' ');
 
     tr.appendChild(textCell(job.company));
+    tr.appendChild(textCell(job.job_id));
     tr.appendChild(textCell(job.title, 'title'));
     tr.appendChild(textCell(job.location || 'Not listed', job.location ? '' : 'muted'));
 
@@ -933,12 +1098,16 @@ function renderTable(jobs) {
     relCell.appendChild(makeSelect(relOptions, job.relevance || '- Skip', value => setRelevance(job.job_id, value)));
     tr.appendChild(relCell);
 
-    tr.appendChild(textCell(job.job_status || 'Unknown'));
-
     const appCell = document.createElement('td');
     appCell.appendChild(makeSelect(appStatuses, job.application_status || 'Not Applied', value => setStatus(job.job_id, value)));
     tr.appendChild(appCell);
 
+    tr.appendChild(textCell(job.date_posted || 'Not listed', job.date_posted ? '' : 'muted'));
+    const todayCell = document.createElement('td');
+    const todayChip = el('span', job.posted_today ? 'chip today' : 'chip no');
+    todayChip.textContent = job.posted_today ? 'Today' : 'No';
+    todayCell.appendChild(todayChip);
+    tr.appendChild(todayCell);
     tr.appendChild(textCell(job.date_found));
 
     const linkCell = document.createElement('td');
@@ -970,6 +1139,14 @@ function scheduleLoad() {
   searchTimer = window.setTimeout(loadJobs, 180);
 }
 
+function scheduleClientFilter() {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    currentPage = 1;
+    applyClientFilters();
+  }, 120);
+}
+
 async function postJson(url, payload) {
   await fetch(url, {
     method: 'POST',
@@ -997,13 +1174,39 @@ function resetFilters() {
   document.getElementById('f-keyword').value = '';
   document.getElementById('f-company').value = '';
   document.getElementById('f-location').value = '';
-  document.getElementById('f-job-status').value = 'Open';
   document.getElementById('f-app-status').value = '';
+  document.getElementById('f-posted-date').value = '';
+  document.getElementById('page-size').value = '25';
+  pageSize = 25;
+  currentPage = 1;
   loadJobs();
 }
 
-document.querySelectorAll('.filters input').forEach(input => input.addEventListener('input', scheduleLoad));
-document.querySelectorAll('.filters select').forEach(select => select.addEventListener('change', loadJobs));
+document.getElementById('f-keyword').addEventListener('input', scheduleClientFilter);
+document.getElementById('f-location').addEventListener('input', scheduleLoad);
+['f-company','f-app-status'].forEach(id => document.getElementById(id).addEventListener('change', loadJobs));
+document.getElementById('f-posted-date').addEventListener('change', () => {
+  currentPage = 1;
+  applyClientFilters();
+});
+document.getElementById('prev-page').addEventListener('click', () => {
+  currentPage = Math.max(1, currentPage - 1);
+  renderTable(filteredJobs);
+  renderPagination();
+  window.scrollTo({top: 0, behavior: 'smooth'});
+});
+document.getElementById('next-page').addEventListener('click', () => {
+  currentPage += 1;
+  renderTable(filteredJobs);
+  renderPagination();
+  window.scrollTo({top: 0, behavior: 'smooth'});
+});
+document.getElementById('page-size').addEventListener('change', event => {
+  pageSize = Number(event.target.value) || 25;
+  currentPage = 1;
+  renderTable(filteredJobs);
+  renderPagination();
+});
 document.getElementById('reset-btn').addEventListener('click', resetFilters);
 
 loadOptions().then(loadJobs);

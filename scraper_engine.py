@@ -2,8 +2,8 @@
 Shared scraping engine — ATS detection + job fetching for all companies.
 Used by both batch_runner.py (direct import) and the MCP server modules.
 """
-import asyncio
 import re
+import json
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -18,6 +18,33 @@ HEADERS = {
 
 TIMEOUT = 20
 MAX_JOBS = 150
+
+US_STATE_ABBRS = {
+    "al", "ak", "az", "ar", "ca", "co", "ct", "dc", "de", "fl", "ga", "hi",
+    "ia", "id", "il", "in", "ks", "ky", "la", "ma", "md", "me", "mi", "mn",
+    "mo", "ms", "mt", "nc", "nd", "ne", "nh", "nj", "nm", "nv", "ny", "oh",
+    "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "va", "vt", "wa",
+    "wi", "wv", "wy",
+}
+
+US_STATE_NAMES = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+    "connecticut", "delaware", "district of columbia", "florida", "georgia",
+    "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky",
+    "louisiana", "maine", "maryland", "massachusetts", "michigan",
+    "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada",
+    "new hampshire", "new jersey", "new mexico", "new york",
+    "north carolina", "north dakota", "ohio", "oklahoma", "oregon",
+    "pennsylvania", "rhode island", "south carolina", "south dakota",
+    "tennessee", "texas", "utah", "vermont", "virginia", "washington",
+    "west virginia", "wisconsin", "wyoming",
+}
+
+NON_US_LOCATION_TERMS = {
+    "canada", "india", "united kingdom", "uk", "england", "ireland", "germany",
+    "france", "spain", "italy", "poland", "netherlands", "sweden", "australia",
+    "singapore", "japan", "china", "brazil", "mexico", "israel", "romania",
+}
 
 
 def now_iso() -> str:
@@ -69,6 +96,71 @@ def _clean_text(value: object) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def is_us_location(location: str) -> bool:
+    text = _clean_text(location).lower()
+    if not text:
+        return False
+    if any(term in text for term in NON_US_LOCATION_TERMS):
+        return False
+    if re.search(r"\b(united states|usa|u\.s\.|us)\b", text):
+        return True
+    if "remote" in text and re.search(r"\b(us|usa|united states)\b", text):
+        return True
+    if re.search(r"(?:^|[^a-z])(?:al|ak|az|ar|ca|co|ct|dc|de|fl|ga|hi|ia|id|il|in|ks|ky|la|ma|md|me|mi|mn|mo|ms|mt|nc|nd|ne|nh|nj|nm|nv|ny|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|va|vt|wa|wi|wv|wy)[-\s]*\d{5}\\b", text):
+        return True
+    parts = {p.strip(" .").lower() for p in re.split(r"[,/|()-]+", text)}
+    if parts & US_STATE_ABBRS:
+        return True
+    return any(state in text for state in US_STATE_NAMES)
+
+
+def _clean_date(value: object) -> str:
+    text = _clean_text(value)
+    if not text:
+        return ""
+    if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+        return text[:10]
+    return text
+
+
+def _date_from_timestamp(value: object) -> str:
+    try:
+        ts = int(value)
+    except (TypeError, ValueError):
+        return ""
+    if ts > 10_000_000_000:
+        ts //= 1000
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _extract_balanced(text: str, start: int) -> str:
+    if start < 0 or start >= len(text):
+        return ""
+    opener = text[start]
+    closer = "}" if opener == "{" else "]"
+    stack = []
+    in_string = False
+    escaped = False
+    for idx, ch in enumerate(text[start:], start):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == opener:
+            stack.append(ch)
+        elif ch == closer:
+            stack.pop()
+            if not stack:
+                return text[start:idx + 1]
+    return ""
+
+
 def _first_value(source: dict, keys: tuple[str, ...]) -> str:
     for key in keys:
         value = source.get(key)
@@ -79,10 +171,11 @@ def _first_value(source: dict, keys: tuple[str, ...]) -> str:
 
 def _best_apply_url(job: dict, careers_url: str) -> str:
     url = _first_value(job, (
-        "url_next_step", "absolute_url", "hostedUrl", "hosted_url", "apply_url", "applyUrl",
-        "job_url", "jobUrl", "url", "postingUrl", "posting_url",
-        "canonicalPositionUrl", "canonical_url", "externalPath", "job_path",
-        "jobPath", "path",
+        "absolute_url", "hostedUrl", "hosted_url", "canonicalPositionUrl",
+        "canonical_url", "job_path", "jobPath", "path", "job_url", "jobUrl",
+        "url", "postingUrl", "posting_url", "apply_url", "applyUrl",
+        "url_next_step",
+        "externalPath",
     ))
     return urljoin(careers_url.rstrip("/") + "/", url) if url else ""
 
@@ -136,7 +229,7 @@ def _normalize_job(job: dict, careers_url: str) -> dict | None:
         "title": title[:160],
         "location": _clean_text(location),
         "department": _clean_text(department),
-        "date_posted": str(job.get("date_posted") or job.get("posted_at") or job.get("createdon") or job.get("updated_at") or "")[:10],
+        "date_posted": _clean_date(job.get("date_posted") or job.get("posted_at") or job.get("createdon") or job.get("updated_at") or ""),
         "apply_url": apply_url,
         "description_snippet": _clean_text(description)[:500],
     }
@@ -200,24 +293,36 @@ async def _scrape_lever(client: httpx.AsyncClient, careers_url: str) -> list[dic
 
 
 async def _scrape_workday(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
-    resp = await client.get(careers_url, timeout=TIMEOUT)
-    resp.raise_for_status()
-    match = re.search(r'"(?:apiUrl|baseUrl)"\s*:\s*"([^"]+)"', resp.text)
-    api_base = match.group(1) if match else careers_url.rstrip("/")
-    jobs_url = f"{api_base}/jobs?format=json&limit=50&offset=0"
-    jr = await client.get(jobs_url, timeout=15)
+    parsed = urlparse(careers_url)
+    tenant = parsed.netloc.split(".")[0]
+    site = parsed.path.strip("/").split("/")[0] or tenant
+    jobs_url = f"{parsed.scheme}://{parsed.netloc}/wday/cxs/{tenant}/{site}/jobs"
+    workday_headers = {
+        "User-Agent": HEADERS["User-Agent"],
+        "Accept": "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Content-Type": "application/json",
+        "Origin": f"{parsed.scheme}://{parsed.netloc}",
+        "Referer": careers_url,
+    }
+    async with httpx.AsyncClient(headers=workday_headers, follow_redirects=True, timeout=60, verify=False) as wd_client:
+        jr = await wd_client.post(
+            jobs_url,
+            json={"appliedFacets": {}, "limit": 10, "offset": 0, "searchText": "software"},
+        )
     jr.raise_for_status()
     data = jr.json()
     jobs = []
     for j in data.get("jobPostings", data.get("jobs", [])):
         dept = j.get("jobFamilyGroup", {})
+        external_path = j.get("externalPath", "")
         jobs.append({
-            "job_id": j.get("externalPath", j.get("id", "")),
+            "job_id": (j.get("bulletFields") or [external_path])[0],
             "title": j.get("title", ""),
             "location": j.get("locationsText", j.get("location", "")),
             "department": dept.get("descriptor", "") if isinstance(dept, dict) else "",
             "date_posted": j.get("postedOn", ""),
-            "apply_url": careers_url.rstrip("/") + j.get("externalPath", ""),
+            "apply_url": urljoin(careers_url.rstrip("/") + "/", external_path.lstrip("/")),
             "description_snippet": j.get("jobDescription", "")[:300],
         })
     return jobs[:MAX_JOBS]
@@ -245,6 +350,9 @@ async def _scrape_taleo(client: httpx.AsyncClient, careers_url: str) -> list[dic
 
 
 async def _scrape_icims(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    if "fedex" in careers_url.lower():
+        return await _scrape_fedex(client, careers_url)
+
     api_url = careers_url.replace("/jobs", "/api/jobs") + "?format=json&limit=50"
     resp = await client.get(api_url, timeout=TIMEOUT)
     resp.raise_for_status()
@@ -260,6 +368,38 @@ async def _scrape_icims(client: httpx.AsyncClient, careers_url: str) -> list[dic
             "date_posted": j.get("createdon", "")[:10],
             "apply_url": j.get("url", ""),
             "description_snippet": j.get("jobad", "")[:300],
+        })
+    return jobs
+
+
+async def _scrape_fedex(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    base = "https://careers.fedex.com"
+    await client.get(base + "/", timeout=TIMEOUT)
+    resp = await client.post(
+        base + "/api/get-jobs?keyword=software&location=United%20States&page_number=1",
+        json={"disable_switch_search_mode": False, "site_available_languages": ["en"]},
+        headers={"Origin": base, "Referer": base + "/", "X-Requested-With": "XMLHttpRequest"},
+        timeout=TIMEOUT,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    jobs = []
+    for j in data.get("jobs", [])[:MAX_JOBS]:
+        loc = j.get("locations") or j.get("location") or j.get("city") or ""
+        if isinstance(loc, list):
+            loc = ", ".join(str(x) for x in loc[:3])
+        ref = j.get("requisitionID") or j.get("reference") or j.get("uniqueID") or ""
+        url = j.get("url") or j.get("applyUrl") or j.get("jobUrl") or ""
+        if not url and ref:
+            url = f"{base}/jobs/{ref}"
+        jobs.append({
+            "job_id": ref or url,
+            "title": j.get("title", ""),
+            "location": loc,
+            "department": j.get("category") or j.get("jobCategory") or "",
+            "date_posted": _clean_date(j.get("datePosted") or j.get("postedDate") or j.get("createDate") or ""),
+            "apply_url": urljoin(base, url),
+            "description_snippet": _clean_text(j.get("description", ""))[:300],
         })
     return jobs
 
@@ -280,12 +420,13 @@ async def _scrape_amazon(client: httpx.AsyncClient, careers_url: str) -> list[di
             "offset": 0,
             "result_limit": 100,
             "category[]": category,
+            "country[]": "USA",
         }
         resp = await client.get(api_url, params=params, timeout=TIMEOUT)
         resp.raise_for_status()
         data = resp.json()
         for job in data.get("jobs", []):
-            apply_url = job.get("url_next_step") or urljoin("https://www.amazon.jobs", job.get("job_path", ""))
+            apply_url = urljoin("https://www.amazon.jobs", job.get("job_path", "")) or job.get("url_next_step", "")
             job_id = str(job.get("id_icims") or job.get("id") or apply_url)
             if job_id in seen:
                 continue
@@ -301,6 +442,184 @@ async def _scrape_amazon(client: httpx.AsyncClient, careers_url: str) -> list[di
             })
             if len(jobs) >= MAX_JOBS:
                 return jobs
+    return jobs
+
+
+async def _scrape_oracle(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    api_url = (
+        "https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/"
+        "recruitingCEJobRequisitions?onlyData=true&limit=50&offset=0&"
+        "finder=findReqs;siteNumber=CX_1,keyword=software,locationId=300000000149325&expand=all"
+    )
+    resp = await client.get(api_url, timeout=TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
+    search = (data.get("items") or [{}])[0]
+    requisitions = search.get("RequisitionList") or search.get("requisitionList") or search.get("Items") or []
+    jobs = []
+    for j in requisitions[:MAX_JOBS]:
+        req_id = str(j.get("Id") or j.get("RequisitionId") or j.get("RequisitionNumber") or j.get("ExternalId") or "")
+        title = j.get("Title") or j.get("JobTitle") or j.get("Name") or ""
+        loc = j.get("PrimaryLocation") or j.get("Location") or j.get("Locations") or ""
+        if isinstance(loc, list):
+            loc = ", ".join(str(x) for x in loc[:3])
+        detail = (
+            f"https://careers.oracle.com/en/sites/jobsearch/job/{req_id}"
+            if req_id else "https://careers.oracle.com/en/sites/jobsearch"
+        )
+        jobs.append({
+            "job_id": req_id or title,
+            "title": title,
+            "location": loc,
+            "department": j.get("JobFamily") or j.get("Category") or "",
+            "date_posted": _clean_date(j.get("PostedDate") or j.get("PostingDate") or ""),
+            "apply_url": detail,
+            "description_snippet": _clean_text(j.get("ShortDescription") or j.get("Description") or "")[:300],
+        })
+    return jobs
+
+
+async def _scrape_apple(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    url = "https://jobs.apple.com/en-us/search?search=software&location=united-states-USA"
+    resp = await client.get(url, timeout=TIMEOUT)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "lxml")
+    jobs = []
+    seen = set()
+    for a in soup.select('a[href*="/details/"]'):
+        href = a.get("href", "")
+        if "see full role description" in a.get_text(" ", strip=True).lower():
+            continue
+        full_url = urljoin("https://jobs.apple.com", href)
+        if full_url in seen:
+            continue
+        seen.add(full_url)
+        container = a.find_parent("li") or a.find_parent("div")
+        text = container.get_text(" | ", strip=True) if container else ""
+        parts = [p.strip() for p in text.split("|") if p.strip()]
+        title = a.get_text(" ", strip=True)
+        req_match = re.search(r"(\d{9,}(?:-\d+)?)", href)
+        loc = ""
+        if "Location" in parts:
+            idx = parts.index("Location")
+            if idx + 1 < len(parts):
+                loc = parts[idx + 1]
+        posted = ""
+        for part in parts:
+            if re.search(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}\b", part):
+                posted = part
+                break
+        jobs.append({
+            "job_id": req_match.group(1) if req_match else full_url,
+            "title": title,
+            "location": f"{loc}, United States" if loc and "united" not in loc.lower() else loc,
+            "department": (container.select_one(".team-name").get_text(" ", strip=True) if container and container.select_one(".team-name") else ""),
+            "date_posted": posted,
+            "apply_url": full_url,
+            "description_snippet": text[:300],
+        })
+        if len(jobs) >= MAX_JOBS:
+            break
+    return jobs
+
+
+async def _scrape_microsoft(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    base = "https://apply.careers.microsoft.com"
+    await client.get(f"{base}/careers?query=software&location=United%20States", timeout=TIMEOUT)
+    resp = await client.get(
+        f"{base}/api/pcsx/search?domain=microsoft.com&query=software&location=United%20States&start=0",
+        headers={"Referer": f"{base}/careers?query=software&location=United%20States"},
+        timeout=TIMEOUT,
+    )
+    resp.raise_for_status()
+    data = resp.json().get("data", {})
+    jobs = []
+    for j in data.get("positions", [])[:MAX_JOBS]:
+        locations = j.get("standardizedLocations") or j.get("locations") or []
+        loc = ", ".join(locations[:3]) if isinstance(locations, list) else str(locations)
+        pos_url = j.get("positionUrl") or f"/careers/job/{j.get('id')}"
+        jobs.append({
+            "job_id": str(j.get("displayJobId") or j.get("atsJobId") or j.get("id") or ""),
+            "title": j.get("name", ""),
+            "location": loc,
+            "department": j.get("department", ""),
+            "date_posted": _date_from_timestamp(j.get("postedTs")),
+            "apply_url": urljoin(base, pos_url),
+            "description_snippet": "",
+        })
+    return jobs
+
+
+def _positions_from_eightfold_html(text: str) -> list[dict]:
+    import html as html_lib
+
+    unescaped = html_lib.unescape(text)
+    marker = '"positions"'
+    idx = unescaped.find(marker)
+    if idx < 0:
+        return []
+    start = unescaped.find("[", idx)
+    payload = _extract_balanced(unescaped, start)
+    if not payload:
+        return []
+    try:
+        return json.loads(payload)
+    except json.JSONDecodeError:
+        return []
+
+
+async def _scrape_netflix(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    resp = await client.get(
+        "https://explore.jobs.netflix.net/careers?query=software&domain=netflix.com&location=United%20States",
+        timeout=TIMEOUT,
+    )
+    resp.raise_for_status()
+    jobs = []
+    for j in _positions_from_eightfold_html(resp.text)[:MAX_JOBS]:
+        locations = j.get("locations") or [j.get("location", "")]
+        loc = ", ".join(locations[:3]) if isinstance(locations, list) else str(locations)
+        jobs.append({
+            "job_id": str(j.get("display_job_id") or j.get("ats_job_id") or j.get("id") or ""),
+            "title": j.get("name") or j.get("posting_name") or "",
+            "location": loc,
+            "department": j.get("department") or j.get("business_unit") or "",
+            "date_posted": _date_from_timestamp(j.get("t_create") or j.get("t_update")),
+            "apply_url": j.get("canonicalPositionUrl") or f"https://explore.jobs.netflix.net/careers/job/{j.get('id')}",
+            "description_snippet": _clean_text(j.get("job_description", ""))[:300],
+        })
+    return jobs
+
+
+async def _scrape_cisco(client: httpx.AsyncClient, careers_url: str) -> list[dict]:
+    resp = await client.get(
+        "https://careers.cisco.com/global/en/search-results?keywords=software&from=0&s=1",
+        timeout=TIMEOUT,
+    )
+    resp.raise_for_status()
+    import html as html_lib
+
+    text = html_lib.unescape(resp.text)
+    idx = text.find("phApp.ddo")
+    start = text.find("{", idx)
+    payload = _extract_balanced(text, start)
+    jobs_data = []
+    if payload:
+        try:
+            ddo = json.loads(payload)
+            jobs_data = ddo.get("eagerLoadRefineSearch", {}).get("data", {}).get("jobs", [])
+        except json.JSONDecodeError:
+            jobs_data = []
+    jobs = []
+    for j in jobs_data[:MAX_JOBS]:
+        jobs.append({
+            "job_id": str(j.get("jobId") or j.get("reqId") or ""),
+            "title": j.get("title", ""),
+            "location": j.get("location") or j.get("cityStateCountry") or "",
+            "department": j.get("category") or j.get("department") or "",
+            "date_posted": _clean_date(j.get("postedDate", "")[:10]),
+            "apply_url": j.get("applyUrl") or f"https://careers.cisco.com/global/en/job/{j.get('jobId')}",
+            "description_snippet": _clean_text(j.get("descriptionTeaser", ""))[:300],
+        })
     return jobs
 
 
@@ -394,14 +713,29 @@ async def fetch_jobs(careers_url: str, ats: str | None = None) -> list[dict]:
             elif ats == "workday":
                 jobs = await _scrape_workday(client, careers_url)
             elif ats == "taleo":
-                jobs = await _scrape_taleo(client, careers_url)
+                if "oracle" in careers_url.lower():
+                    jobs = await _scrape_oracle(client, careers_url)
+                else:
+                    jobs = await _scrape_taleo(client, careers_url)
             elif ats == "icims":
                 jobs = await _scrape_icims(client, careers_url)
             else:
+                lowered = careers_url.lower()
+                if "jobs.apple.com" in lowered:
+                    jobs = await _scrape_apple(client, careers_url)
+                elif "microsoft" in lowered:
+                    jobs = await _scrape_microsoft(client, careers_url)
+                elif "netflix" in lowered:
+                    jobs = await _scrape_netflix(client, careers_url)
+                elif "cisco" in lowered:
+                    jobs = await _scrape_cisco(client, careers_url)
+                elif "fedex" in lowered:
+                    jobs = await _scrape_fedex(client, careers_url)
+                else:
                 # Try JSON endpoints first, fall back to HTML
-                jobs = await _try_json_endpoints(client, careers_url)
-                if not jobs:
-                    jobs = await _scrape_html_fallback(client, careers_url)
+                    jobs = await _try_json_endpoints(client, careers_url)
+                    if not jobs:
+                        jobs = await _scrape_html_fallback(client, careers_url)
             return _normalize_jobs(jobs, careers_url)
         except Exception as exc:
             # Last resort: HTML fallback

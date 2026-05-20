@@ -21,6 +21,7 @@ from role_filter import (
     looks_like_exact_job_url,
     looks_like_job_title,
 )
+from scraper_engine import is_us_location
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "data", "jobs_history.db")
@@ -28,6 +29,19 @@ RAW_DIR = os.path.join(BASE_DIR, "data", "raw")
 FILTERED_DIR = os.path.join(BASE_DIR, "data", "filtered")
 REGISTRY_FILE = os.path.join(BASE_DIR, "mcps", "registry.json")
 PROFILE_FILE = os.path.join(BASE_DIR, "profile.json")
+
+
+def is_posted_today(date_posted: str, date_str: str) -> bool:
+    text = str(date_posted or "").strip()
+    if not text:
+        return False
+    formats = ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%B %d, %y", "%b %d, %y")
+    for fmt in formats:
+        try:
+            return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text, fmt).strftime("%Y-%m-%d") == date_str
+        except ValueError:
+            continue
+    return text.startswith(date_str)
 
 
 def get_db() -> sqlite3.Connection:
@@ -79,7 +93,7 @@ def load_raw_jobs(
     industry_filter: str,
     location_filter: str,
     keyword_filter: str,
-    role_terms: list[str],
+    role_terms: list[str] | None,
     require_exact_links: bool,
 ) -> list[dict]:
     raw_date_dir = os.path.join(RAW_DIR, date_str)
@@ -113,7 +127,9 @@ def load_raw_jobs(
                 continue
             if require_exact_links and not looks_like_exact_job_url(j.get("apply_url", "")):
                 continue
-            if not matches_role(j, role_terms):
+            if not is_us_location(j.get("location", "")) and not is_us_location(j.get("apply_url", "")):
+                continue
+            if role_terms is not None and not matches_role(j, role_terms):
                 continue
 
             # Location filter
@@ -132,6 +148,7 @@ def load_raw_jobs(
             j["_industry"] = info["industry"]
             j["_rank"] = info.get("rank", 0)
             j["_state"] = info.get("state", "")
+            j["_posted_today"] = is_posted_today(j.get("date_posted", ""), date_str)
             jobs.append(j)
 
     return jobs
@@ -191,6 +208,7 @@ def save_filtered(jobs: list[dict], date_str: str):
             "Location": j.get("location", ""),
             "Department": j.get("department", ""),
             "Date Posted": j.get("date_posted", ""),
+            "Posted Today": j.get("_posted_today", ""),
             "Apply URL": j.get("apply_url", ""),
             "Job ID": j.get("job_id", ""),
             "Description": j.get("description_snippet", ""),
@@ -210,13 +228,13 @@ def main():
     parser.add_argument("--location", default="", help='Filter by location e.g. "New York"')
     parser.add_argument("--keyword", default="", help='Filter by keyword e.g. "engineer"')
     parser.add_argument("--role", default="", help='Specific role title e.g. "Software Engineer"')
-    parser.add_argument("--include-all-roles", action="store_true", help="Do not restrict to profile target titles")
+    parser.add_argument("--target-roles-only", action="store_true", help="Restrict to software/data/IT target roles")
     parser.add_argument("--allow-generic-links", action="store_true", help="Allow jobs whose link is not an exact job URL")
     args = parser.parse_args()
 
     registry = load_registry()
     profile = load_profile()
-    role_terms = [] if args.include_all_roles else role_terms_from_profile(profile, args.role)
+    role_terms = role_terms_from_profile(profile, args.role) if args.target_roles_only else None
     conn = get_db()
 
     raw_jobs = load_raw_jobs(

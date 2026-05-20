@@ -13,6 +13,8 @@ START_PORT = 3100
 
 def detect_ats(url: str) -> str:
     u = url.lower()
+    if "amazon.jobs" in u:
+        return "amazon"
     if "greenhouse.io" in u:
         return "greenhouse"
     if "lever.co" in u:
